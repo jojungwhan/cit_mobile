@@ -105,8 +105,20 @@ Record aliases and versions only (no credentials, no personal details):
 
 - [ ] Provision a small off-site VPS/VM (outside the station's site network and power domain) with Docker and TLS reverse proxy (Caddy/Nginx + HTTPS certificate).
 - [ ] Create a dedicated Telegram Bot via BotFather and add it to CIT's private IT alert channel. **Do not configure any webhook or polling** (outbound `sendMessage` only).
-- [ ] Copy `monitor/.env.example` to `monitor/.env`, generate high-entropy random tokens for `STATION_TOKENS` (per station) and `OPERATOR_TOKENS`, and set `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, and `DUTY_OWNER_MENTION`.
-- [ ] Launch the monitor (`docker compose up -d --build`) and verify `GET https://<monitor>/healthz` returns `{"status":"ok"}`.
+- [ ] Copy `monitor/.env.example` to `monitor/.env`, generate high-entropy random tokens for `STATION_TOKENS` (per station) and `OPERATOR_TOKENS`, set `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `DUTY_OWNER_MENTION`, and set `RUSTDESK_RELAY_HOST` to your VPS public domain or static IP.
+- [ ] **Self-Hosted RustDesk Relay (Recommended for 24/7 pilot — avoids RustDesk public server login walls):**
+  - [ ] Open VPS firewall ports: `21115/tcp`, `21116/tcp`, `21116/udp`, `21117/tcp` (plus `443/tcp` for HTTPS monitor).
+  - [ ] Launch both the monitor and key-locked (`-k _`) RustDesk `hbbs`/`hbbr` containers together:
+    ```bash
+    cd monitor
+    docker compose --profile rustdesk up -d --build
+    ```
+  - [ ] Read your private relay public key (`cat ./rustdesk-data/id_ed25519.pub`) — never commit `./rustdesk-data/`.
+  - [ ] On **both** the on-site Windows 11 mini PC (in `LocalService` RustDesk config / Settings -> Network -> ID/Relay server) **and** every remote operator PC, enter:
+    - **ID Server:** `<RUSTDESK_RELAY_HOST>`
+    - **Relay Server:** `<RUSTDESK_RELAY_HOST>`
+    - **Key:** `<contents of id_ed25519.pub>`
+- [ ] Verify `GET https://<monitor>/healthz` returns `{"status":"ok"}`.
 - [ ] Verify `/ui` requires authentication and `cli/citctl.py status CIT-01` connects cleanly.
 
 ---

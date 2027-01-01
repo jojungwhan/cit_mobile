@@ -16,11 +16,15 @@ Versioned IT implementation for the **CIT AI & Code Academy — Remote Android S
 
 ## Quickstart
 
-### 1. Off-Site Monitor (VPS / Docker or Local Dry-Run)
+### 1. Off-Site Monitor + Self-Hosted RustDesk Relay (VPS / Docker)
 ```bash
 cd monitor
-cp .env.example .env   # Fill in Telegram bot token, chat ID, station & operator tokens
+cp .env.example .env   # Fill in Telegram bot token, chat ID, tokens, and RUSTDESK_RELAY_HOST
+# Start monitor only:
 docker compose up -d --build
+# Or start monitor + private key-locked RustDesk Server (hbbs/hbbr, recommended for 24/7):
+docker compose --profile rustdesk up -d --build
+cat ./rustdesk-data/id_ed25519.pub   # Configure ID/Relay Server + Key on host & operator RustDesk clients
 ```
 Or run directly with Python 3.11+:
 ```powershell

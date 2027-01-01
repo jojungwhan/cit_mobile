@@ -8,6 +8,9 @@ docs/*.local.md
 config/*.toml
 !config/*.example.toml
 secrets/
+rustdesk-data/
+id_ed25519
+id_ed25519.pub
 *.dpapi
 *.key
 *.pem

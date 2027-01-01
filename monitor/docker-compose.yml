@@ -12,3 +12,35 @@ services:
       - "127.0.0.1:8080:8080"
     volumes:
       - ./data:/app/data
+
+  # Optional self-hosted RustDesk OSS Server (recommended for 24/7 production — avoids public server login walls).
+  # Launch together with monitor via:
+  #   docker compose --profile rustdesk up -d --build
+  # Open VPS firewall ports: 21115/tcp, 21116/tcp, 21116/udp, 21117/tcp.
+  # Read the generated public key for clients via:
+  #   cat ./rustdesk-data/id_ed25519.pub
+  hbbs:
+    image: rustdesk/rustdesk-server:latest
+    container_name: cit-rustdesk-hbbs
+    profiles: ["rustdesk"]
+    command: hbbs -r ${RUSTDESK_RELAY_HOST:-localhost}:21117 -k _
+    volumes:
+      - ./rustdesk-data:/root
+    ports:
+      - "21115:21115"
+      - "21116:21116"
+      - "21116:21116/udp"
+    depends_on:
+      - hbbr
+    restart: unless-stopped
+
+  hbbr:
+    image: rustdesk/rustdesk-server:latest
+    container_name: cit-rustdesk-hbbr
+    profiles: ["rustdesk"]
+    command: hbbr -k _
+    volumes:
+      - ./rustdesk-data:/root
+    ports:
+      - "21117:21117"
+    restart: unless-stopped
