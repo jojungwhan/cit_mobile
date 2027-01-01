@@ -1,0 +1,36 @@
+# Reference RustDesk OSS hardening options for the on-site Windows 11 mini PC.
+#
+# IMPORTANT:
+# 1. Stop the RustDesk Windows service before editing RustDesk2.toml, then restart it.
+# 2. For unattended pre-sign-in access, verify these keys exist in the SERVICE profile:
+#      C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config\RustDesk2.toml
+#    (NOT only in %APPDATA%\RustDesk\config\RustDesk2.toml).
+# 3. Never commit a populated file containing permanent passwords, TOTP secrets, relay keys,
+#    or real IP addresses to Git.
+
+[options]
+# Require permanent password (combined with TOTP 2FA enabled in Security -> Two-Factor Authentication).
+verification-method = 'use-permanent-password'
+
+# R8: Disable unneeded clipboard, file transfer, audio, and TCP tunneling.
+enable-clipboard = 'N'
+enable-file-transfer = 'N'
+enable-audio = 'N'
+enable-tunnel = 'N'
+
+# R1 / T1: Do not allow remembered devices to bypass 2FA prompts.
+enable-trusted-devices = 'N'
+
+# Prevent remote operators from modifying host RustDesk security policy.
+allow-remote-config-modification = 'N'
+
+# Optional R8 / T1 network gate: restrict incoming sessions to approved operator/VPN IPs.
+# Enable IP whitelisting in Security settings and populate only authorized static/VPN IPs:
+# whitelist = '203.0.113.10,198.51.100.20'
+
+# Optional self-hosted RustDesk Server (hbbs/hbbr) settings if CIT self-hosts relay infrastructure:
+# custom-rendezvous-server = 'rustdesk.example.com'
+# key = 'REPLACE_WITH_PUBLIC_KEY'
+
+# Check release notes for the pinned RustDesk version: if supported in your build, enable:
+# allow-only-one-remote-session = 'Y'

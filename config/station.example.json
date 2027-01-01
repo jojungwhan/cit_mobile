@@ -1,0 +1,22 @@
+{
+  "schema_version": "1.0",
+  "site_alias": "CIT-01",
+  "phone_alias": "CIT-01-PHONE-A",
+  "paired_serial": "REPLACE_WITH_EXACT_USB_SERIAL",
+  "expected_model": "",
+  "program_data_dir": "C:\\ProgramData\\CITStation",
+  "android_user_home": "C:\\ProgramData\\CITStation\\adb",
+  "scrcpy_exe": "C:\\Program Files\\CITStation\\scrcpy\\scrcpy.exe",
+  "adb_exe": "C:\\Program Files\\CITStation\\scrcpy\\adb.exe",
+  "authorized_windows_group": "CIT-Station-Operators",
+  "monitor_base_url": "https://monitor.example.com",
+  "heartbeat_interval_sec": 60,
+  "heartbeat_timeout_sec": 10,
+  "min_battery_pct": 20,
+  "scrcpy_keyboard_mode": "sdk",
+  "scrcpy_extra_args": [],
+  "rustdesk_service_name": "RustDesk",
+  "rustdesk_guard_enabled": true,
+  "rustdesk_max_controllers": 1,
+  "log_retention_days": 30
+}

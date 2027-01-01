@@ -1,0 +1,41 @@
+# Secrets & local runtime configs (NEVER commit credentials or site-specific secrets)
+.env
+.env.*
+!.env.example
+config/station.json
+config/*.local.json
+docs/*.local.md
+config/*.toml
+!config/*.example.toml
+secrets/
+*.dpapi
+*.key
+*.pem
+adbkey
+adbkey.pub
+
+# Local databases, state & logs
+data/
+logs/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.jsonl
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
