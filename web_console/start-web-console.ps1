@@ -60,6 +60,7 @@ if (-not (Test-Path -LiteralPath $envFile)) {
         "BIND_HOST=$BindHost",
         "BIND_PORT=$Port",
         "OPERATOR_TOKENS=it-lead:$itTok,op-a:$opTok",
+        'REQUIRE_TOTP=false',
         "UI_SESSION_SECRET=$sess",
         'UI_COOKIE_SECURE=false',
         'CONTROLLER_LEASE_SECONDS=45',

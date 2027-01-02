@@ -19,15 +19,15 @@ def _load_dotenv(path: Path) -> None:
         os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
 
 
-def _parse_tokens(raw: str) -> dict[str, str]:
+def _parse_map(raw: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for item in raw.split(","):
         item = item.strip()
         if not item or ":" not in item:
             continue
-        alias, tok = item.split(":", 1)
-        if alias.strip() and tok.strip():
-            out[alias.strip()] = tok.strip()
+        alias, val = item.split(":", 1)
+        if alias.strip() and val.strip():
+            out[alias.strip()] = val.strip()
     return out
 
 
@@ -49,8 +49,14 @@ class WebConsoleSettings:
     bind_host: str
     bind_port: int
     operator_tokens: dict[str, str]
+    operator_totp_secrets: dict[str, str]
+    require_totp: bool
     ui_session_secret: str
     ui_cookie_secure: bool
+    session_max_age_seconds: int
+    trust_proxy_headers: bool
+    login_max_attempts: int
+    login_window_seconds: int
     controller_lease_seconds: int
     stream_max_width: int
     stream_jpeg_quality: int
@@ -67,9 +73,15 @@ class WebConsoleSettings:
             ),
             bind_host=os.environ.get("BIND_HOST", "127.0.0.1").strip(),
             bind_port=int(os.environ.get("BIND_PORT", "8765")),
-            operator_tokens=_parse_tokens(os.environ.get("OPERATOR_TOKENS", "")),
+            operator_tokens=_parse_map(os.environ.get("OPERATOR_TOKENS", "")),
+            operator_totp_secrets=_parse_map(os.environ.get("OPERATOR_TOTP_SECRETS", "")),
+            require_totp=os.environ.get("REQUIRE_TOTP", "true").lower() in ("1", "true", "yes"),
             ui_session_secret=os.environ.get("UI_SESSION_SECRET", "dev-change-me"),
-            ui_cookie_secure=os.environ.get("UI_COOKIE_SECURE", "false").lower() in ("1", "true", "yes"),
+            ui_cookie_secure=os.environ.get("UI_COOKIE_SECURE", "true").lower() in ("1", "true", "yes"),
+            session_max_age_seconds=int(os.environ.get("SESSION_MAX_AGE_SECONDS", "28800")),
+            trust_proxy_headers=os.environ.get("TRUST_PROXY_HEADERS", "true").lower() in ("1", "true", "yes"),
+            login_max_attempts=int(os.environ.get("LOGIN_MAX_ATTEMPTS", "5")),
+            login_window_seconds=int(os.environ.get("LOGIN_WINDOW_SECONDS", "600")),
             controller_lease_seconds=int(os.environ.get("CONTROLLER_LEASE_SECONDS", "45")),
             stream_max_width=int(os.environ.get("STREAM_MAX_WIDTH", "540")),
             stream_jpeg_quality=int(os.environ.get("STREAM_JPEG_QUALITY", "72")),

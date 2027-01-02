@@ -1,8 +1,9 @@
-"""Unit and integration tests for web_console (auth, single-controller R8, R2/R9 blocks, ADB bridge)."""
+"""Unit and integration tests for hardened public web_console (TOTP 2FA, replay block, 429 rate limit, security headers, R2/R8/R9)."""
 
 from __future__ import annotations
 
 import io
+import time
 from PIL import Image
 from fastapi.testclient import TestClient
 
@@ -12,8 +13,10 @@ from app.adb_bridge import (
     evaluate_paired_device,
     parse_adb_devices,
 )
+from app.auth import sign_cookie, verify_cookie
 from app.config import StationManifest, WebConsoleSettings
 from app.main import create_app
+from app.totp import compute_totp, generate_totp_secret
 
 
 class FakeBridge:
@@ -61,14 +64,20 @@ class FakeBridge:
         return f"pkg.{app_key}"
 
 
-def _make_settings() -> WebConsoleSettings:
+def _make_settings(require_totp: bool = False, totp_secrets: dict[str, str] | None = None, max_attempts: int = 5) -> WebConsoleSettings:
     return WebConsoleSettings(
         station_config_path="unused",
         bind_host="127.0.0.1",
         bind_port=8765,
         operator_tokens={"it-lead": "tok-it", "op-a": "tok-op"},
+        operator_totp_secrets=totp_secrets or {},
+        require_totp=require_totp,
         ui_session_secret="test-secret-key-for-web-console",
         ui_cookie_secure=False,
+        session_max_age_seconds=3600,
+        trust_proxy_headers=True,
+        login_max_attempts=max_attempts,
+        login_window_seconds=600,
         controller_lease_seconds=30,
         stream_max_width=540,
         stream_jpeg_quality=72,
@@ -123,15 +132,74 @@ def test_parse_and_evaluate_paired_device():
     assert evaluate_paired_device(wireless, "SERIAL123")[0] == "wireless_adb_detected"
 
 
+def test_totp_2fa_replay_protection_and_bearer_disabled():
+    sec = generate_totp_secret()
+    settings = _make_settings(require_totp=True, totp_secrets={"it-lead": sec})
+    app = create_app(settings=settings, manifest=_make_manifest(), bridge=FakeBridge(_healthy_check()))
+    with TestClient(app) as client:
+        # Static Bearer token MUST NOT bypass 2FA when REQUIRE_TOTP=true
+        assert client.get("/api/status", headers={"Authorization": "Bearer tok-it"}).status_code == 401
+
+        # Wrong 2FA code fails (PRD R1/T1)
+        r_bad = client.post("/login", data={"token": "tok-it", "totp_code": "000000"}, follow_redirects=False)
+        assert r_bad.status_code == 303
+        assert "cit_webconsole_session" not in r_bad.cookies
+
+        # Valid 2FA code succeeds
+        code = compute_totp(sec)
+        r_ok = client.post("/login", data={"token": "tok-it", "totp_code": code}, follow_redirects=False)
+        assert r_ok.status_code == 303
+        assert "cit_webconsole_session" in r_ok.cookies
+
+        # Replaying the exact same 6-digit TOTP code in the same 30s window is REJECTED
+        client.cookies.clear()
+        r_replay = client.post("/login", data={"token": "tok-it", "totp_code": code}, follow_redirects=False)
+        assert r_replay.status_code == 303
+        assert "cit_webconsole_session" not in r_replay.cookies
+
+
+def test_login_rate_limiter_locks_out_brute_force_and_security_headers():
+    settings = _make_settings(require_totp=True, totp_secrets={"it-lead": generate_totp_secret()}, max_attempts=3)
+    app = create_app(settings=settings, manifest=_make_manifest(), bridge=FakeBridge(_healthy_check()))
+    with TestClient(app) as client:
+        # Verify robots.txt and security headers
+        rb = client.get("/robots.txt")
+        assert rb.status_code == 200
+        assert "Disallow: /" in rb.text
+        assert rb.headers["x-frame-options"] == "DENY"
+        assert rb.headers["x-content-type-options"] == "nosniff"
+        assert "noindex" in rb.headers["x-robots-tag"]
+        assert client.get("/docs").status_code == 404  # Swagger hidden on public surface
+
+        # 3 failed attempts from same CF-Connecting-IP -> 4th returns 429 Too Many Requests
+        hdr = {"CF-Connecting-IP": "203.0.113.55"}
+        for _ in range(3):
+            r = client.post("/login", data={"token": "wrong", "totp_code": "111111"}, headers=hdr, follow_redirects=False)
+            assert r.status_code == 303
+        r_blocked = client.post("/login", data={"token": "wrong", "totp_code": "111111"}, headers=hdr, follow_redirects=False)
+        assert r_blocked.status_code == 429
+        assert "Retry-After" in r_blocked.headers
+
+        # Different IP is unaffected
+        r_other = client.post("/login", data={"token": "wrong", "totp_code": "111111"}, headers={"CF-Connecting-IP": "198.51.100.7"}, follow_redirects=False)
+        assert r_other.status_code == 303
+
+
+def test_cookie_expiry_verification():
+    settings = _make_settings()
+    t0 = time.time()
+    cookie = sign_cookie("it-lead", settings, now=t0)
+    assert verify_cookie(cookie, settings, now=t0 + 100) == "it-lead"
+    assert verify_cookie(cookie, settings, now=t0 + settings.session_max_age_seconds + 10) is None
+
+
 def test_auth_and_r8_single_controller_enforcement():
     bridge = FakeBridge(_healthy_check())
-    app = create_app(settings=_make_settings(), manifest=_make_manifest(), bridge=bridge)
+    app = create_app(settings=_make_settings(require_totp=False), manifest=_make_manifest(), bridge=bridge)
     with TestClient(app) as client:
-        # Unauthenticated redirects to /login and API returns 401
         assert client.get("/", follow_redirects=False).status_code == 303
         assert client.get("/api/status").status_code == 401
 
-        # Operator 1 acquires exclusive lease
         h1 = {"Authorization": "Bearer tok-it"}
         h2 = {"Authorization": "Bearer tok-op"}
         r1 = client.post("/api/lease/acquire", json={}, headers=h1)
@@ -139,10 +207,8 @@ def test_auth_and_r8_single_controller_enforcement():
         sid1 = r1.json()["session_id"]
 
         # Operator 2 is REJECTED with 409 Conflict (R8 single controller!)
-        r2 = client.post("/api/lease/acquire", json={}, headers=h2)
-        assert r2.status_code == 409
+        assert client.post("/api/lease/acquire", json={}, headers=h2).status_code == 409
 
-        # Operator 1 can fetch frame, tap, launch Instagram, send ASCII text
         rf = client.get(f"/api/frame.jpg?session_id={sid1}", headers=h1)
         assert rf.status_code == 200
         assert rf.headers["content-type"] == "image/jpeg"
@@ -150,42 +216,40 @@ def test_auth_and_r8_single_controller_enforcement():
         assert client.post("/api/control/tap", json={"session_id": sid1, "nx": 0.5, "ny": 0.5}, headers=h1).status_code == 200
         assert client.post("/api/control/launch", json={"session_id": sid1, "app": "instagram"}, headers=h1).status_code == 200
         assert client.post("/api/control/text", json={"session_id": sid1, "text": "citcoding.com"}, headers=h1).status_code == 200
-        # Non-ASCII cleanly returns 400 guiding user to on-screen Korean keyboard
         assert client.post("/api/control/text", json={"session_id": sid1, "text": "압구정동"}, headers=h1).status_code == 400
 
-        # Release allows Operator 2 to take over cleanly
         assert client.post("/api/lease/release", json={"session_id": sid1}, headers=h1).json()["released"] is True
-        r2_ok = client.post("/api/lease/acquire", json={}, headers=h2)
-        assert r2_ok.status_code == 200
+        assert client.post("/api/lease/acquire", json={}, headers=h2).status_code == 200
 
 
 def test_r2_and_r9_block_control_when_mismatched_or_maintenance():
-    # Mismatched phone blocks acquiring lease (423 Locked)
     app_bad = create_app(
-        settings=_make_settings(),
+        settings=_make_settings(require_totp=False),
         manifest=_make_manifest(),
         bridge=FakeBridge(_healthy_check(usb_device_state="mismatch", is_authorized=False)),
     )
     with TestClient(app_bad) as client:
-        r = client.post("/api/lease/acquire", json={}, headers={"Authorization": "Bearer tok-it"})
-        assert r.status_code == 423
+        assert client.post("/api/lease/acquire", json={}, headers={"Authorization": "Bearer tok-it"}).status_code == 423
 
-    # Maintenance mode blocks acquiring lease (423 Locked)
     app_maint = create_app(
-        settings=_make_settings(),
+        settings=_make_settings(require_totp=False),
         manifest=_make_manifest(),
         bridge=FakeBridge(_healthy_check(maintenance_enabled=True, maintenance_by="it-lead", maintenance_reason="Paused")),
     )
     with TestClient(app_maint) as client:
-        r = client.post("/api/lease/acquire", json={}, headers={"Authorization": "Bearer tok-it"})
-        assert r.status_code == 423
+        assert client.post("/api/lease/acquire", json={}, headers={"Authorization": "Bearer tok-it"}).status_code == 423
 
 
 def test_ui_cookie_login_and_websocket_stream():
+    sec = generate_totp_secret()
     bridge = FakeBridge(_healthy_check())
-    app = create_app(settings=_make_settings(), manifest=_make_manifest(), bridge=bridge)
+    app = create_app(
+        settings=_make_settings(require_totp=True, totp_secrets={"it-lead": sec}),
+        manifest=_make_manifest(),
+        bridge=bridge,
+    )
     with TestClient(app) as client:
-        r_login = client.post("/login", data={"token": "tok-it"}, follow_redirects=False)
+        r_login = client.post("/login", data={"token": "tok-it", "totp_code": compute_totp(sec)}, follow_redirects=False)
         assert r_login.status_code == 303
         assert "cit_webconsole_session" in r_login.cookies
 
@@ -196,4 +260,4 @@ def test_ui_cookie_login_and_websocket_stream():
         sid = client.post("/api/lease/acquire", json={}).json()["session_id"]
         with client.websocket_connect(f"/ws/stream?session_id={sid}") as ws:
             frame = ws.receive_bytes()
-            assert frame[:2] == b"\xff\xd8"  # Valid JPEG header
+            assert frame[:2] == b"\xff\xd8"

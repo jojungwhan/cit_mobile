@@ -1,4 +1,4 @@
-"""FastAPI application for the Tailscale-only Live Phone Remote-Control Webpage."""
+"""FastAPI application for the Public HTTPS (Cloudflare Tunnel) Live Phone Web Console."""
 
 from __future__ import annotations
 
@@ -10,19 +10,22 @@ from typing import Literal, Optional
 
 import httpx
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.adb_bridge import ALLOWED_PACKAGES, SAFE_KEYEVENTS, AdbPhoneBridge
 from app.auth import (
     COOKIE_NAME,
+    LoginRateLimiter,
     SingleControllerLease,
+    client_ip_of,
     require_operator,
     resolve_operator,
     sign_cookie,
     verify_cookie,
 )
 from app.config import StationManifest, WebConsoleSettings, load_station_manifest
+from app.totp import TotpVerifier
 
 logger = logging.getLogger("cit.web_console")
 STATIC_DIR = Path(__file__).parent / "static"
@@ -80,19 +83,28 @@ class MonitorAttentionRequest(BaseModel):
     category: Literal["android_lock", "black_screen", "meta_challenge", "other_blocker"]
 
 
-def _login_html(error: str = "") -> str:
+def _login_html(require_totp: bool, error: str = "") -> str:
     err = f'<div class="err">{html.escape(error)}</div>' if error else ""
+    totp_field = (
+        '<label for="totp">6-Digit Authenticator Code (2FA)</label>'
+        '<input id="totp" type="text" name="totp_code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" '
+        'autocomplete="one-time-code" placeholder="123456" required />'
+        if require_totp
+        else ""
+    )
     return f"""<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex,nofollow" />
   <title>CIT Station Remote Phone — Sign In</title>
   <style>
     body {{ font-family: system-ui, -apple-system, sans-serif; background: #0b1120; color: #e5e7eb; display: flex; min-height: 100vh; align-items: center; justify-content: center; margin: 0; padding: 16px; }}
     .card {{ background: #111827; border: 1px solid #1f2937; border-radius: 12px; padding: 24px; max-width: 400px; width: 100%; box-shadow: 0 20px 40px rgba(0,0,0,0.4); }}
     h1 {{ margin: 0 0 8px; font-size: 1.25rem; }}
     p {{ color: #9ca3af; font-size: 0.9rem; margin: 0 0 16px; }}
+    label {{ display: block; font-size: 0.8rem; color: #9ca3af; margin-bottom: 4px; }}
     input {{ width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid #374151; background: #1f2937; color: #fff; font-size: 1rem; margin-bottom: 12px; }}
     button {{ width: 100%; padding: 10px 14px; border-radius: 8px; border: none; background: #2563eb; color: #fff; font-weight: 600; font-size: 1rem; cursor: pointer; }}
     button:hover {{ background: #1d4ed8; }}
@@ -102,10 +114,12 @@ def _login_html(error: str = "") -> str:
 <body>
   <div class="card">
     <h1>CIT Remote Phone Console</h1>
-    <p>Private Tailscale operator access. Enter your assigned operator token.</p>
+    <p>Authorized CIT operator sign-in ({'Token + TOTP 2FA required' if require_totp else 'Token required'}).</p>
     {err}
     <form method="post" action="/login">
-      <input type="password" name="token" placeholder="Operator token" required autofocus />
+      <label for="tok">Operator Token</label>
+      <input id="tok" type="password" name="token" placeholder="Operator token" required autofocus />
+      {totp_field}
       <button type="submit">Sign In</button>
     </form>
   </div>
@@ -122,30 +136,74 @@ def create_app(
     man = manifest or load_station_manifest(cfg.station_config_path)
     adb = bridge or AdbPhoneBridge(man)
     lease_mgr = SingleControllerLease(ttl_seconds=cfg.controller_lease_seconds)
+    limiter = LoginRateLimiter(max_attempts=cfg.login_max_attempts, window_seconds=cfg.login_window_seconds)
+    totp_verifier = TotpVerifier()
 
-    app = FastAPI(title="CIT Remote Phone Web Console", version="1.0.0")
+    app = FastAPI(title="CIT Remote Phone Web Console", version="1.1.0", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = cfg
     app.state.manifest = man
     app.state.bridge = adb
     app.state.lease = lease_mgr
+    app.state.limiter = limiter
+    app.state.totp = totp_verifier
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; img-src 'self' blob: data:; connect-src 'self' ws: wss:; "
+            "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
+            "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+        )
+        if cfg.ui_cookie_secure:
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+        return response
+
+    @app.get("/robots.txt", response_class=PlainTextResponse)
+    def robots_txt() -> PlainTextResponse:
+        return PlainTextResponse("User-agent: *\nDisallow: /\n")
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
-        return {"status": "ok", "site_alias": man.site_alias}
+        return {"status": "ok"}
 
     @app.get("/login", response_class=HTMLResponse)
     def login_page(error: str = "") -> HTMLResponse:
-        return HTMLResponse(_login_html(error))
+        return HTMLResponse(_login_html(cfg.require_totp, error))
 
     @app.post("/login")
-    def login_submit(token: str = Form(...)):
+    def login_submit(request: Request, token: str = Form(...), totp_code: str = Form(default="")):
+        ip = client_ip_of(request, cfg)
+        blocked, retry_after = limiter.is_blocked(ip)
+        if blocked:
+            return HTMLResponse(
+                _login_html(cfg.require_totp, f"Too many failed attempts. Try again in {retry_after}s."),
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                headers={"Retry-After": str(retry_after)},
+            )
+
         alias = resolve_operator(token.strip(), cfg)
         if alias is None:
-            return RedirectResponse(url="/login?error=Invalid+operator+token", status_code=status.HTTP_303_SEE_OTHER)
+            limiter.record_failure(ip)
+            return RedirectResponse(url="/login?error=Invalid+credentials", status_code=status.HTTP_303_SEE_OTHER)
+
+        if cfg.require_totp:
+            secret = cfg.operator_totp_secrets.get(alias)
+            if not totp_verifier.verify(alias, secret, totp_code):
+                limiter.record_failure(ip)
+                return RedirectResponse(url="/login?error=Invalid+credentials+or+2FA+code", status_code=status.HTTP_303_SEE_OTHER)
+
+        limiter.reset(ip)
         resp = RedirectResponse(url="/", status_code=status.HTTP_303_SEE_OTHER)
         resp.set_cookie(
             key=COOKIE_NAME,
             value=sign_cookie(alias, cfg),
+            max_age=cfg.session_max_age_seconds,
             httponly=True,
             samesite="strict",
             secure=cfg.ui_cookie_secure,
@@ -357,7 +415,11 @@ def main() -> None:
     cfg = WebConsoleSettings.from_env()
     if cfg.bind_host in ("0.0.0.0", "::"):
         raise SystemExit(
-            "Refusing to bind web_console to 0.0.0.0/:: (R8). Set BIND_HOST to your Tailscale IPv4 (100.x.y.z) or 127.0.0.1."
+            "Refusing to bind web_console to 0.0.0.0/:: (R8). Bind strictly to 127.0.0.1 (for Cloudflare Tunnel) or your Tailscale IPv4."
+        )
+    if cfg.require_totp and not cfg.operator_totp_secrets:
+        raise SystemExit(
+            "REQUIRE_TOTP=true but OPERATOR_TOTP_SECRETS is empty. Run setup_totp.py or start-public-tunnel.ps1 to enroll 2FA first."
         )
     uvicorn.run(create_app(cfg), host=cfg.bind_host, port=cfg.bind_port)
 
