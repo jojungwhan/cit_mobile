@@ -18,7 +18,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('status', 'focus', 'screenshot', 'click', 'double-click', 'right-click', 'drag', 'scroll', 'type', 'key')]
+    [ValidateSet('status', 'focus', 'screenshot', 'click', 'double-click', 'right-click', 'drag', 'scroll', 'type', 'type-ascii', 'key')]
     [string]$Action,
 
     [Parameter()][string]$WindowPattern = '*Remote Desktop - RustDesk*',
@@ -99,6 +99,7 @@ public class CitRemoteUi {
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
     [DllImport("user32.dll")] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
     [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint uCode, uint uMapType);
+    [DllImport("user32.dll")] public static extern short VkKeyScan(char ch);
 
     public const uint INPUT_MOUSE = 0;
     public const uint INPUT_KEYBOARD = 1;
@@ -199,6 +200,37 @@ public class CitRemoteUi {
         if (ctrl) addKey(0x11, true);
         var arr = list.ToArray();
         SendInput((uint)arr.Length, arr, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    public static void TypeAsciiScan(string text) {
+        foreach (char ch in text) {
+            short res = VkKeyScan(ch);
+            if (res == -1) continue;
+            ushort vk = (ushort)(res & 0xFF);
+            bool shift = (res & 0x0100) != 0;
+            bool ctrl = (res & 0x0200) != 0;
+            bool alt = (res & 0x0400) != 0;
+            var list = new List<INPUT>();
+            Action<ushort, bool> addKey = (k, up) => {
+                var inp = new INPUT();
+                inp.type = INPUT_KEYBOARD;
+                inp.U.ki.wVk = k;
+                inp.U.ki.wScan = (ushort)MapVirtualKey(k, 0);
+                inp.U.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
+                list.Add(inp);
+            };
+            if (shift) addKey(0x10, false);
+            if (ctrl) addKey(0x11, false);
+            if (alt) addKey(0x12, false);
+            addKey(vk, false);
+            addKey(vk, true);
+            if (alt) addKey(0x12, true);
+            if (ctrl) addKey(0x11, true);
+            if (shift) addKey(0x10, true);
+            var arr = list.ToArray();
+            SendInput((uint)arr.Length, arr, Marshal.SizeOf(typeof(INPUT)));
+            Thread.Sleep(28);
+        }
     }
 
     public static void TypeUnicode(string text) {
@@ -377,6 +409,15 @@ switch ($Action) {
         }
         # Never echo typed text in output logs (Section 05 privacy)
         [ordered]@{ action = 'type'; length = $Text.Length; dry_run = [bool]$DryRun } | ConvertTo-Json -Compress
+    }
+
+    'type-ascii' {
+        if ([string]::IsNullOrEmpty($Text)) { throw 'Provide -Text to type.' }
+        if (-not $DryRun) {
+            [CitRemoteUi]::TypeAsciiScan($Text)
+        }
+        # Never echo typed text in output logs (Section 05 privacy)
+        [ordered]@{ action = 'type-ascii'; length = $Text.Length; dry_run = [bool]$DryRun } | ConvertTo-Json -Compress
     }
 
     'key' {
