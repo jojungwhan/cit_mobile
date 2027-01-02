@@ -11,7 +11,7 @@ Versioned IT implementation for the **CIT AI & Code Academy — Remote Android S
 | `config/` | Non-secret templates (`station.example.json`, `rustdesk-hardening.example.toml`). |
 | `host/` | Windows 11 mini PC PowerShell modules, Session 0 startup monitor, Session 1 preflight & `scrcpy` supervisor, IT local CLI (`cit-station.ps1`), installer & rollback scripts, and Pester tests. |
 | `monitor/` | Independent off-site Python (`FastAPI` + `SQLite`) monitoring service, 5-state machine, outbound-only Telegram notifier, 72-hour 4,320-minute interval ledger, protected `/ui` dashboard, Dockerfile, and pytest suite. |
-| `cli/` | Lightweight operator/IT CLI (`citctl.py`) for status, alert acknowledgement, live control checks, `Needs attention` reports, maintenance toggle, and 72-hour trial export. |
+| `cli/` | Operator/IT CLI (`citctl.py`) for monitor status/acks/live-checks/72h export, plus DPI-aware Windows remote control helper (`remote_control.ps1`) for driving an authenticated RustDesk session. |
 | `docs/` | Pilot 1.0 PRD, versioned installation checklist, Section 07 rollback runbook, T1–T6 + 72-hour test protocol, and Milestone 1 / Section 08 templates. |
 
 ## Quickstart
