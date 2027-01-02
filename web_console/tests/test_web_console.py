@@ -12,6 +12,7 @@ from app.adb_bridge import (
     escape_adb_input_text,
     evaluate_paired_device,
     parse_adb_devices,
+    sanitize_meta_open_url,
 )
 from app.auth import sign_cookie, verify_cookie
 from app.config import StationManifest, WebConsoleSettings
@@ -63,8 +64,20 @@ class FakeBridge:
         self.actions.append(("launch", app_key))
         return f"pkg.{app_key}"
 
+    def open_meta_url(self, url: str) -> tuple[str, str]:
+        if not self.check.control_allowed:
+            raise PermissionError("Control blocked")
+        clean_url, pkg = sanitize_meta_open_url(url)
+        self.actions.append(("open_url", clean_url, pkg))
+        return (clean_url, pkg)
 
-def _make_settings(require_totp: bool = False, totp_secrets: dict[str, str] | None = None, max_attempts: int = 5) -> WebConsoleSettings:
+
+def _make_settings(
+    require_totp: bool = False,
+    totp_secrets: dict[str, str] | None = None,
+    max_attempts: int = 5,
+    bridge_service_token: str = "",
+) -> WebConsoleSettings:
     return WebConsoleSettings(
         station_config_path="unused",
         bind_host="127.0.0.1",
@@ -84,6 +97,7 @@ def _make_settings(require_totp: bool = False, totp_secrets: dict[str, str] | No
         stream_target_fps=10.0,
         monitor_base_url="",
         monitor_operator_token="",
+        bridge_service_token=bridge_service_token,
     )
 
 
@@ -261,3 +275,69 @@ def test_ui_cookie_login_and_websocket_stream():
         with client.websocket_connect(f"/ws/stream?session_id={sid}") as ws:
             frame = ws.receive_bytes()
             assert frame[:2] == b"\xff\xd8"
+
+
+def test_open_meta_url_allowlist_and_studio_bridge_auth():
+    import pytest
+
+    # Unit allowlist checks
+    assert sanitize_meta_open_url("https://www.instagram.com/reel/DT_abc123-/?igsh=xyz#top") == (
+        "https://www.instagram.com/reel/DT_abc123-/",
+        "com.instagram.android",
+    )
+    assert sanitize_meta_open_url("https://instagram.com/p/C9xyz_123") == (
+        "https://www.instagram.com/p/C9xyz_123/",
+        "com.instagram.android",
+    )
+    assert sanitize_meta_open_url("https://www.facebook.com/reel/987654321/?s=share") == (
+        "https://www.facebook.com/reel/987654321/",
+        "com.facebook.katana",
+    )
+    for bad in (
+        "http://www.instagram.com/reel/abc123/",
+        "https://evil.example/reel/abc123/",
+        "https://www.instagram.com/reel/abc;rm -rf /",
+        "https://www.instagram.com/accounts/login/",
+        "javascript:alert(1)",
+    ):
+        with pytest.raises(ValueError):
+            sanitize_meta_open_url(bad)
+
+    # Server-to-server bridge token works even when REQUIRE_TOTP=true, while normal Bearer stays blocked
+    sec = generate_totp_secret()
+    bridge = FakeBridge(_healthy_check())
+    settings = _make_settings(
+        require_totp=True,
+        totp_secrets={"it-lead": sec},
+        bridge_service_token="bridge-secret-xyz",
+    )
+    app = create_app(settings=settings, manifest=_make_manifest(), bridge=bridge)
+    with TestClient(app) as client:
+        assert client.get("/api/status", headers={"Authorization": "Bearer tok-it"}).status_code == 401
+        assert client.get("/api/status", headers={"X-CIT-Bridge-Token": "wrong"}).status_code == 401
+
+        hdr = {"X-CIT-Bridge-Token": "bridge-secret-xyz", "X-Operator-Alias": "studio-op"}
+        st = client.get("/api/status", headers=hdr)
+        assert st.status_code == 200
+        assert st.json()["operator_alias"] == "studio-op"
+
+        sid = client.post("/api/lease/acquire", json={}, headers=hdr).json()["session_id"]
+
+        ok = client.post(
+            "/api/control/open-url",
+            json={"session_id": sid, "url": "https://www.instagram.com/reel/DT_abc123/?igsh=1"},
+            headers=hdr,
+        )
+        assert ok.status_code == 200
+        assert ok.json() == {
+            "ok": True,
+            "url": "https://www.instagram.com/reel/DT_abc123/",
+            "package": "com.instagram.android",
+        }
+
+        bad_req = client.post(
+            "/api/control/open-url",
+            json={"session_id": sid, "url": "https://evil.example/reel/abc123/"},
+            headers=hdr,
+        )
+        assert bad_req.status_code == 400

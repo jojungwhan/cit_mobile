@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 import secrets
 import threading
 import time
@@ -14,6 +15,7 @@ from fastapi import HTTPException, Request, status
 from app.config import WebConsoleSettings
 
 COOKIE_NAME = "cit_webconsole_session"
+_ALIAS_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 
 
 def client_ip_of(request: Request, settings: WebConsoleSettings) -> str:
@@ -114,6 +116,13 @@ def require_operator(request: Request) -> str:
     cookie_alias = verify_cookie(request.cookies.get(COOKIE_NAME), settings)
     if cookie_alias:
         return cookie_alias
+    # Dedicated server-to-server bridge token (for CIT Video Studio backend over private Tailscale).
+    # Keeps public /login TOTP intact when REQUIRE_TOTP=true while letting Studio proxy API calls safely.
+    if settings.bridge_service_token:
+        bridge_hdr = request.headers.get("X-CIT-Bridge-Token", "").strip()
+        if bridge_hdr and hmac.compare_digest(bridge_hdr, settings.bridge_service_token):
+            req_alias = request.headers.get("X-Operator-Alias", "").strip()
+            return req_alias if _ALIAS_RE.match(req_alias) else "cit-studio"
     # When REQUIRE_TOTP=true, API calls must use an interactive 2FA-authenticated session cookie
     # (preventing static bearer token bypass of 2FA on public-facing endpoints).
     if not settings.require_totp:

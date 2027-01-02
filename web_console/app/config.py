@@ -63,6 +63,7 @@ class WebConsoleSettings:
     stream_target_fps: float
     monitor_base_url: str
     monitor_operator_token: str
+    bridge_service_token: str = ""
 
     @classmethod
     def from_env(cls, dotenv_path: Path | None = None) -> "WebConsoleSettings":
@@ -88,6 +89,7 @@ class WebConsoleSettings:
             stream_target_fps=float(os.environ.get("STREAM_TARGET_FPS", "8")),
             monitor_base_url=os.environ.get("MONITOR_BASE_URL", "").strip().rstrip("/"),
             monitor_operator_token=os.environ.get("MONITOR_OPERATOR_TOKEN", "").strip(),
+            bridge_service_token=os.environ.get("BRIDGE_SERVICE_TOKEN", "").strip(),
         )
 
 

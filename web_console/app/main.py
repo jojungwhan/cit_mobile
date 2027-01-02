@@ -71,6 +71,12 @@ class LaunchAppRequest(BaseModel):
     app: Literal["instagram", "adsmanager", "business_suite", "facebook"]
 
 
+class OpenUrlRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str
+    url: str = Field(..., min_length=12, max_length=512)
+
+
 class MonitorLiveCheckRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     time_to_control_sec: float = Field(..., ge=0.0, le=3600.0)
@@ -377,6 +383,19 @@ def create_app(
         except PermissionError as exc:
             raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
         return {"ok": True, "package": pkg}
+
+    @app.post("/api/control/open-url")
+    def control_open_url(body: OpenUrlRequest, _op: str = Depends(require_operator)) -> dict:
+        _guard_control(body.session_id)
+        try:
+            clean_url, pkg = adb.open_meta_url(body.url)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        return {"ok": True, "url": clean_url, "package": pkg}
 
     @app.post("/api/monitor/live-check")
     def forward_live_check(body: MonitorLiveCheckRequest, op: str = Depends(require_operator)) -> dict:

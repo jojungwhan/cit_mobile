@@ -49,6 +49,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Failed to install web_console dependencies' }
 if (-not (Test-Path -LiteralPath $envFile)) {
     $itTok = & $pyExe -c "import secrets; print(secrets.token_urlsafe(24))"
     $opTok = & $pyExe -c "import secrets; print(secrets.token_urlsafe(24))"
+    $bridgeTok = & $pyExe -c "import secrets; print(secrets.token_urlsafe(32))"
     $sess = & $pyExe -c "import secrets; print(secrets.token_urlsafe(32))"
     $monUrl = ''
     $stCfg = 'C:\ProgramData\CITStation\config\station.json'
@@ -68,9 +69,13 @@ if (-not (Test-Path -LiteralPath $envFile)) {
         'STREAM_JPEG_QUALITY=72',
         'STREAM_TARGET_FPS=8',
         "MONITOR_BASE_URL=$monUrl",
-        'MONITOR_OPERATOR_TOKEN='
+        'MONITOR_OPERATOR_TOKEN=',
+        "BRIDGE_SERVICE_TOKEN=$bridgeTok"
     ) | Set-Content -LiteralPath $envFile -Encoding UTF8
     Write-Host "Generated local $envFile (gitignored). Operator token (it-lead): $itTok" -ForegroundColor Green
+    Write-Host "For CIT Video Studio (.env on Studio server):" -ForegroundColor Yellow
+    Write-Host "  CIT_PHONE_CONSOLE_URL=http://${BindHost}:${Port}" -ForegroundColor Yellow
+    Write-Host "  CIT_PHONE_CONSOLE_TOKEN=$bridgeTok" -ForegroundColor Yellow
 }
 
 if ($InstallOnly) {

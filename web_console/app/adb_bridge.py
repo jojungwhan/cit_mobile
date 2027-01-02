@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from PIL import Image
 
@@ -131,6 +132,42 @@ def escape_adb_input_text(text: str) -> str:
         else:
             escaped.append(ch)
     return "".join(escaped)
+
+
+_IG_POST_PATH_RE = re.compile(r"^/(reel|reels|p|tv)/([A-Za-z0-9_-]{3,80})/?$")
+_FB_SEG_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+
+
+def sanitize_meta_open_url(raw_url: str) -> tuple[str, str]:
+    """Validate and normalize an allowlisted Instagram/Facebook post URL for Android VIEW intent.
+
+    Strips query strings and fragments and strictly forbids any shell metacharacters so
+    `adb shell am start -d <url>` cannot be abused for arbitrary URLs or shell injection (PRD R8).
+    """
+    url = (raw_url or "").strip()
+    if not url or len(url) > 512:
+        raise ValueError("URL must be a non-empty Instagram or Facebook post link.")
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname:
+        raise ValueError("Only https:// Instagram or Facebook links are allowed.")
+    host = parts.hostname.lower()
+    if parts.username or parts.password or parts.port is not None:
+        raise ValueError("URL credentials or custom ports are not allowed.")
+
+    if host in ("instagram.com", "www.instagram.com", "m.instagram.com"):
+        m = _IG_POST_PATH_RE.match(parts.path or "")
+        if not m:
+            raise ValueError("Only Instagram Reel/Post URLs (/reel/, /reels/, /p/, /tv/) are allowed.")
+        kind, code = m.group(1), m.group(2)
+        return (f"https://www.instagram.com/{kind}/{code}/", ALLOWED_PACKAGES["instagram"])
+
+    if host in ("facebook.com", "www.facebook.com", "m.facebook.com"):
+        segs = [s for s in (parts.path or "").split("/") if s]
+        if not segs or len(segs) > 5 or any(s in (".", "..") or not _FB_SEG_RE.match(s) for s in segs):
+            raise ValueError("Facebook URL path contains invalid or unsupported characters.")
+        return (f"https://www.facebook.com/{'/'.join(segs)}/", ALLOWED_PACKAGES["facebook"])
+
+    raise ValueError("Only Instagram or Facebook links may be opened on the station phone.")
 
 
 class AdbPhoneBridge:
@@ -347,3 +384,27 @@ class AdbPhoneBridge:
                 timeout=8.0,
             )
         return pkg
+
+    def open_meta_url(self, url: str) -> tuple[str, str]:
+        self._ensure_control_allowed()
+        clean_url, pkg = sanitize_meta_open_url(url)
+        with self._cmd_lock:
+            res = self._run_adb(
+                [
+                    "-s",
+                    self.manifest.paired_serial,
+                    "shell",
+                    "am",
+                    "start",
+                    "-W",
+                    "-a",
+                    "android.intent.action.VIEW",
+                    "-d",
+                    clean_url,
+                    pkg,
+                ],
+                timeout=10.0,
+            )
+            if res.returncode != 0:
+                raise RuntimeError(f"Failed to open URL in {pkg}: {(res.stderr or res.stdout or '').strip()}")
+        return (clean_url, pkg)
